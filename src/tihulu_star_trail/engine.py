@@ -43,6 +43,7 @@ def analyze_groups(
         time_metadata=bool(payload.get("time_metadata", DEFAULT_TIME_METADATA)),
         time_window_minutes=_payload_time_window_minutes(payload),
         progress=progress,
+        hardware_mode=_hardware_mode(payload, "group_hardware"),
     )
 
 
@@ -73,7 +74,7 @@ def export_groups(
             image_format=str(payload.get("image_format", "jpeg")),
             max_side=_optional_max_side(int(payload.get("output_max_side", 0))),
             progress=progress,
-            hardware_mode=str(payload.get("hardware_acceleration", "auto")),
+            hardware_mode=_hardware_mode(payload, "trail_hardware"),
         )
         result["trails"] = [str(path) for path in trails]
     if bool(payload.get("timelapse", False)):
@@ -88,7 +89,7 @@ def export_groups(
             bitrate_mbps=_optional_float(payload.get("video_quality_mbps")),
             progress=progress,
             preserve_order=True,
-            hardware_mode=str(payload.get("hardware_acceleration", "auto")),
+            hardware_mode=_hardware_mode(payload, "timelapse_hardware"),
         )
         result["timelapses"] = [str(path) for path in videos]
     return result
@@ -119,7 +120,7 @@ def render_selected_group(
             image_format=str(payload.get("image_format", "jpeg")),
             max_side=_optional_max_side(int(payload.get("output_max_side", 0))),
             progress=progress,
-            hardware_mode=str(payload.get("hardware_acceleration", "auto")),
+            hardware_mode=_hardware_mode(payload, "trail_hardware"),
         )
         result["trails"] = [str(path) for path in trails]
     if timelapse:
@@ -134,7 +135,7 @@ def render_selected_group(
             bitrate_mbps=_optional_float(payload.get("video_quality_mbps")),
             progress=progress,
             preserve_order=True,
-            hardware_mode=str(payload.get("hardware_acceleration", "auto")),
+            hardware_mode=_hardware_mode(payload, "timelapse_hardware"),
         )
         result["timelapses"] = [str(path) for path in videos]
     return result
@@ -168,6 +169,9 @@ def execute_action(payload: dict[str, Any], progress: Progress | None = None) ->
     video_max_side = _optional_max_side(int(payload.get("video_max_side", 1920)))
     codec = str(payload.get("codec", "mp4v"))
     link_mode = str(payload.get("link_mode", "symlink"))
+    group_hardware = _hardware_mode(payload, "group_hardware")
+    trail_hardware = _hardware_mode(payload, "trail_hardware")
+    timelapse_hardware = _hardware_mode(payload, "timelapse_hardware")
 
     if action in {"run", "group"}:
         paths = list_images(input_path, recursive=recursive)
@@ -189,6 +193,7 @@ def execute_action(payload: dict[str, Any], progress: Progress | None = None) ->
             time_metadata=time_metadata,
             time_window_minutes=time_window_minutes,
             progress=progress,
+            hardware_mode=group_hardware,
         )
         manifest = materialize_groups(
             groups,
@@ -211,7 +216,7 @@ def execute_action(payload: dict[str, Any], progress: Progress | None = None) ->
                 image_format=str(payload.get("image_format", "jpeg")),
                 max_side=_optional_max_side(int(payload.get("output_max_side", 0))),
                 progress=progress,
-                hardware_mode=str(payload.get("hardware_acceleration", "auto")),
+                hardware_mode=trail_hardware,
             )
             result["trails"] = [str(path) for path in trails]
             if bool(payload.get("timelapse", False)):
@@ -225,7 +230,7 @@ def execute_action(payload: dict[str, Any], progress: Progress | None = None) ->
                     video_format=str(payload.get("video_extension", "mp4")),
                     bitrate_mbps=_optional_float(payload.get("video_quality_mbps")),
                     progress=progress,
-                    hardware_mode=str(payload.get("hardware_acceleration", "auto")),
+                    hardware_mode=timelapse_hardware,
                 )
                 result["timelapses"] = [str(path) for path in videos]
         return result
@@ -240,7 +245,7 @@ def execute_action(payload: dict[str, Any], progress: Progress | None = None) ->
                 image_format=str(payload.get("image_format", "jpeg")),
                 max_side=_optional_max_side(int(payload.get("output_max_side", 0))),
                 progress=progress,
-                hardware_mode=str(payload.get("hardware_acceleration", "auto")),
+                hardware_mode=trail_hardware,
             )
             return {"trails": [str(path) for path in trails]}
         paths = list_images(input_path, recursive=recursive)
@@ -254,7 +259,7 @@ def execute_action(payload: dict[str, Any], progress: Progress | None = None) ->
             jpeg_quality=jpeg_quality,
             max_side=_optional_max_side(int(payload.get("output_max_side", 0))),
             progress=progress,
-            hardware_mode=str(payload.get("hardware_acceleration", "auto")),
+            hardware_mode=trail_hardware,
         )
         return {"trails": [str(trail)]}
 
@@ -270,7 +275,7 @@ def execute_action(payload: dict[str, Any], progress: Progress | None = None) ->
                 video_format=str(payload.get("video_extension", "mp4")),
                 bitrate_mbps=_optional_float(payload.get("video_quality_mbps")),
                 progress=progress,
-                hardware_mode=str(payload.get("hardware_acceleration", "auto")),
+                hardware_mode=timelapse_hardware,
             )
             return {"timelapses": [str(path) for path in videos]}
         paths = list_images(input_path, recursive=recursive)
@@ -285,11 +290,15 @@ def execute_action(payload: dict[str, Any], progress: Progress | None = None) ->
             max_side=video_max_side,
             bitrate_mbps=_optional_float(payload.get("video_quality_mbps")),
             progress=progress,
-            hardware_mode=str(payload.get("hardware_acceleration", "auto")),
+            hardware_mode=timelapse_hardware,
         )
         return {"timelapses": [str(video)]}
 
     raise ValueError(f"Unknown action: {action}")
+
+
+def _hardware_mode(payload: dict[str, Any], name: str) -> str:
+    return str(payload.get(name, payload.get("hardware_acceleration", "auto")))
 
 
 def _payload_time_window_minutes(payload: dict[str, Any]) -> float:
