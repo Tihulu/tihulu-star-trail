@@ -3,7 +3,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Callable
 
-VALID_HARDWARE_MODES = {"auto", "cpu", "gpu"}
+VALID_HARDWARE_MODES = {"auto", "cpu", "gpu", "hybrid"}
+HARDWARE_MODE_ALIASES = {
+    "gpu+cpu": "hybrid",
+    "gpu_cpu": "hybrid",
+    "gpu-cpu": "hybrid",
+    "mixed": "hybrid",
+}
 
 
 @dataclass
@@ -18,7 +24,15 @@ class HardwareBackend:
     def accelerated(self) -> bool:
         return self.kind in {"cuda", "opencl"} and self.available
 
-    def fall_back(self, error: Exception | str, progress: Callable[[str], None] | None = None) -> None:
+    @property
+    def hybrid(self) -> bool:
+        return self.requested == "hybrid"
+
+    def fall_back(
+        self,
+        error: Exception | str,
+        progress: Callable[[str], None] | None = None,
+    ) -> None:
         if not self.failure_logged and progress is not None:
             progress(f"Hardware acceleration failed ({error}); continuing on CPU")
         self.failure_logged = True
@@ -29,6 +43,7 @@ class HardwareBackend:
 
 def normalize_hardware_mode(mode: str) -> str:
     normalized = str(mode).strip().lower()
+    normalized = HARDWARE_MODE_ALIASES.get(normalized, normalized)
     return normalized if normalized in VALID_HARDWARE_MODES else "auto"
 
 
@@ -56,14 +71,21 @@ def detect_hardware_backend(
                 return HardwareBackend(requested=requested, kind="opencl", label="OpenCL")
     except Exception:
         pass
-    return HardwareBackend(requested=requested, available=requested != "gpu")
+    return HardwareBackend(
+        requested=requested,
+        available=requested not in {"gpu", "hybrid"},
+    )
 
 
 def backend_status(backend: HardwareBackend) -> str:
     if backend.accelerated:
+        if backend.hybrid:
+            return f"Hardware acceleration: {backend.label} + CPU"
         return f"Hardware acceleration: {backend.label}"
     if backend.requested == "gpu" and not backend.available:
-        return "Hardware acceleration unavailable; using CPU"
+        return "GPU acceleration unavailable; using CPU"
+    if backend.requested == "hybrid" and not backend.available:
+        return "GPU + CPU acceleration unavailable; using CPU"
     return "Hardware acceleration: CPU"
 
 
