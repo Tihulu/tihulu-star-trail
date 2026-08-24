@@ -16,6 +16,8 @@ from .images import list_images
 from .organizer import materialize_groups
 from .windows_runtime import configure_windows_runtime, default_link_mode
 
+HARDWARE_CHOICES = ("auto", "cpu", "gpu", "hybrid")
+
 
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
@@ -180,6 +182,12 @@ def add_grouping_options(parser: argparse.ArgumentParser) -> None:
         help="maximum metadata time gap in minutes, kept for scripts",
     )
     parser.add_argument(
+        "--group-hardware",
+        choices=HARDWARE_CHOICES,
+        default="auto",
+        help="grouping hardware policy: auto, cpu, gpu, or hybrid (GPU + CPU)",
+    )
+    parser.add_argument(
         "--recursive",
         action=argparse.BooleanOptionalAction,
         default=True,
@@ -214,6 +222,12 @@ def add_stacking_options(parser: argparse.ArgumentParser) -> None:
         default=95,
         help="JPEG quality for rendered star trails",
     )
+    parser.add_argument(
+        "--trail-hardware",
+        choices=HARDWARE_CHOICES,
+        default="auto",
+        help="trail-render hardware policy: auto, cpu, gpu, or hybrid (GPU + CPU)",
+    )
 
 
 def add_timelapse_options(
@@ -243,6 +257,12 @@ def add_timelapse_options(
         default="mp4v",
         help="four-character OpenCV video codec, usually mp4v or XVID",
     )
+    parser.add_argument(
+        "--timelapse-hardware",
+        choices=HARDWARE_CHOICES,
+        default="auto",
+        help="timelapse hardware policy: auto, cpu, gpu, or hybrid (GPU + CPU)",
+    )
 
 
 def run_command(args: argparse.Namespace) -> int:
@@ -260,6 +280,7 @@ def run_command(args: argparse.Namespace) -> int:
         time_metadata=args.time_metadata,
         time_window_minutes=_time_window_minutes(args),
         progress=progress,
+        hardware_mode=args.group_hardware,
     )
     manifest_path = materialize_groups(
         groups,
@@ -275,6 +296,7 @@ def run_command(args: argparse.Namespace) -> int:
         min_frames=args.min_frames,
         jpeg_quality=args.jpeg_quality,
         progress=progress,
+        hardware_mode=args.trail_hardware,
     )
     videos = []
     if args.timelapse:
@@ -286,6 +308,7 @@ def run_command(args: argparse.Namespace) -> int:
             codec=args.codec,
             max_side=_optional_max_side(args.video_max_side),
             progress=progress,
+            hardware_mode=args.timelapse_hardware,
         )
     print(
         f"Created {len(groups)} group(s), {len(rendered)} trail(s), "
@@ -309,6 +332,7 @@ def group_command(args: argparse.Namespace) -> int:
         time_metadata=args.time_metadata,
         time_window_minutes=_time_window_minutes(args),
         progress=progress,
+        hardware_mode=args.group_hardware,
     )
     manifest_path = materialize_groups(
         groups,
@@ -337,6 +361,7 @@ def trail_command(args: argparse.Namespace) -> int:
             min_frames=args.min_frames,
             jpeg_quality=args.jpeg_quality,
             progress=progress,
+            hardware_mode=args.trail_hardware,
         )
         print(f"Created {len(rendered)} trail(s) in {args.output}", file=sys.stderr)
         return 0
@@ -350,6 +375,7 @@ def trail_command(args: argparse.Namespace) -> int:
         output_path,
         jpeg_quality=args.jpeg_quality,
         progress=progress,
+        hardware_mode=args.trail_hardware,
     )
     print(f"Created {output_path}", file=sys.stderr)
     return 0
@@ -372,6 +398,7 @@ def timelapse_command(args: argparse.Namespace) -> int:
             codec=args.codec,
             max_side=_optional_max_side(args.video_max_side),
             progress=progress,
+            hardware_mode=args.timelapse_hardware,
         )
         print(f"Created {len(rendered)} timelapse(s) in {args.output}", file=sys.stderr)
         return 0
@@ -387,6 +414,7 @@ def timelapse_command(args: argparse.Namespace) -> int:
         codec=args.codec,
         max_side=_optional_max_side(args.video_max_side),
         progress=progress,
+        hardware_mode=args.timelapse_hardware,
     )
     print(f"Created {output_path}", file=sys.stderr)
     return 0
