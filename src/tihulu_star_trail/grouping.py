@@ -16,6 +16,7 @@ from .defaults import (
     DEFAULT_TIME_METADATA,
     DEFAULT_TIME_WINDOW_MINUTES,
 )
+from .hardware import HardwareBackend, backend_status, detect_hardware_backend, resize_image
 from .images import read_capture_time, read_gray, sort_images_by_time
 
 Progress = Callable[[str], None]
@@ -72,19 +73,22 @@ def extract_signature(
     path: Path,
     max_side: int = DEFAULT_MAX_SIDE,
     nfeatures: int = DEFAULT_NFEATURES,
+    *,
+    hardware_backend: HardwareBackend | None = None,
+    progress: Progress | None = None,
 ) -> ImageSignature:
+    backend = hardware_backend or detect_hardware_backend("cpu")
     gray = read_gray(path)
     height, width = gray.shape[:2]
     longest = max(width, height)
     if longest > max_side:
         scale = max_side / float(longest)
         new_size = (max(1, int(width * scale)), max(1, int(height * scale)))
-        gray = cv2.resize(gray, new_size, interpolation=cv2.INTER_AREA)
+        gray = resize_image(gray, new_size, backend, progress=progress)
         height, width = gray.shape[:2]
 
     gray = _prepare_for_features(gray)
-    orb = cv2.ORB_create(nfeatures=nfeatures, fastThreshold=7)
-    keypoints, descriptors = orb.detectAndCompute(gray, None)
+    keypoints, descriptors = _extract_orb(gray, nfeatures, backend)
     if not keypoints:
         points = np.empty((0, 2), dtype=np.float32)
     else:
@@ -184,16 +188,26 @@ def build_angle_groups(
     time_metadata: bool = DEFAULT_TIME_METADATA,
     time_window_minutes: float = DEFAULT_TIME_WINDOW_MINUTES,
     progress: Progress | None = None,
+    hardware_mode: str = "auto",
 ) -> list[AngleGroup]:
     ordered_paths = sort_images_by_time(paths)
     groups: list[AngleGroup] = []
     total = len(ordered_paths)
+    backend = detect_hardware_backend(hardware_mode)
+    if progress is not None:
+        progress(f"Grouping {backend_status(backend)}")
 
     for index, path in enumerate(ordered_paths, start=1):
         if progress is not None:
             progress(f"[{index}/{total}] analyzing {path.name}")
 
-        signature = extract_signature(path, max_side=max_side, nfeatures=nfeatures)
+        signature = extract_signature(
+            path,
+            max_side=max_side,
+            nfeatures=nfeatures,
+            hardware_backend=backend,
+            progress=progress,
+        )
         captured_at = read_capture_time(path)
         metadata_time = _metadata_time(path, captured_at)
 
@@ -274,6 +288,34 @@ def build_angle_groups(
     for group_index, group in enumerate(groups, start=1):
         group.index = group_index
     return groups
+
+
+def _extract_orb(
+    gray: np.ndarray,
+    nfeatures: int,
+    backend: HardwareBackend,
+) -> tuple[list[cv2.KeyPoint], np.ndarray | None]:
+    # In GPU/Auto mode, use CUDA ORB when the OpenCV build exposes it.
+    # Hybrid deliberately keeps feature extraction/matching on CPU while
+    # using GPU/OpenCL for transferable preprocessing such as resize.
+    if backend.accelerated and not backend.hybrid and backend.kind == "cuda":
+        try:
+            factory = getattr(cv2, "cuda_ORB", None)
+            create = getattr(factory, "create", None)
+            if create is not None:
+                gpu = cv2.cuda_GpuMat()
+                gpu.upload(gray)
+                orb = create(nfeatures=nfeatures, fastThreshold=7)
+                keypoints_gpu, descriptors_gpu = orb.detectAndComputeAsync(gpu, None)
+                keypoints = orb.convert(keypoints_gpu)
+                descriptors = descriptors_gpu.download() if descriptors_gpu is not None else None
+                del gpu
+                return keypoints, descriptors
+        except Exception:
+            pass
+
+    orb = cv2.ORB_create(nfeatures=nfeatures, fastThreshold=7)
+    return orb.detectAndCompute(gray, None)
 
 
 def _new_group(

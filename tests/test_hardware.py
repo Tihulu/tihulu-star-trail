@@ -33,6 +33,8 @@ class FakeOcl:
 
 def test_hardware_modes_and_cpu_selection() -> None:
     assert normalize_hardware_mode("AUTO") == "auto"
+    assert normalize_hardware_mode("gpu+cpu") == "hybrid"
+    assert normalize_hardware_mode("mixed") == "hybrid"
     assert normalize_hardware_mode("unknown") == "auto"
     backend = detect_hardware_backend("cpu", cv2_module=object())
     assert backend.kind == "cpu"
@@ -51,12 +53,27 @@ def test_auto_prefers_cuda_then_opencl() -> None:
     assert opencl_backend.kind == "opencl"
 
 
+def test_hybrid_reports_gpu_plus_cpu_when_acceleration_exists() -> None:
+    backend = detect_hardware_backend(
+        "hybrid", cv2_module=SimpleNamespace(cuda=FakeCuda(1), ocl=FakeOcl(False))
+    )
+    assert backend.hybrid
+    assert backend.kind == "cuda"
+    assert backend_status(backend) == "Hardware acceleration: NVIDIA CUDA + CPU"
+
+
 def test_gpu_unavailable_and_runtime_failure_fall_back_to_cpu() -> None:
     backend = detect_hardware_backend(
         "gpu", cv2_module=SimpleNamespace(cuda=FakeCuda(0), ocl=FakeOcl(False))
     )
     assert not backend.available
     assert "unavailable" in backend_status(backend)
+
+    hybrid = detect_hardware_backend(
+        "hybrid", cv2_module=SimpleNamespace(cuda=FakeCuda(0), ocl=FakeOcl(False))
+    )
+    assert not hybrid.available
+    assert "GPU + CPU" in backend_status(hybrid)
 
     messages: list[str] = []
     active = HardwareBackend(requested="gpu", kind="cuda", label="NVIDIA CUDA")
