@@ -16,10 +16,12 @@ from .defaults import (
     DEFAULT_TIME_METADATA,
     DEFAULT_TIME_WINDOW_MINUTES,
 )
+from .gpu_matching import cupy_mutual_ratio_matches
 from .hardware import HardwareBackend, backend_status, detect_hardware_backend, resize_image
 from .images import read_capture_time, read_gray, sort_images_by_time
 
 Progress = Callable[[str], None]
+DescriptorMatch = tuple[int, int, float]
 
 MIN_INLIER_RATIO = 0.38
 MIN_POINT_SPREAD = 0.12
@@ -108,18 +110,22 @@ def score_signatures(
     second: ImageSignature,
     min_matches: int = DEFAULT_MIN_MATCHES,
     ratio: float = 0.75,
+    *,
+    hardware_backend: HardwareBackend | None = None,
+    progress: Progress | None = None,
 ) -> MatchScore:
     if first.descriptors is None or second.descriptors is None:
         return MatchScore(0.0, 0, 0, 0.0)
     if len(first.descriptors) < 2 or len(second.descriptors) < 2:
         return MatchScore(0.0, 0, 0, 0.0)
 
-    matcher = cv2.BFMatcher(cv2.NORM_HAMMING, crossCheck=False)
-    good_matches = _mutual_ratio_matches(
-        matcher,
+    backend = hardware_backend or HardwareBackend(requested="cpu")
+    good_matches = _descriptor_matches(
         first.descriptors,
         second.descriptors,
         ratio,
+        backend,
+        progress,
     )
 
     if len(good_matches) < 4:
@@ -127,10 +133,10 @@ def score_signatures(
         return MatchScore(score, len(good_matches), 0, 0.0)
 
     source_points = np.float32(
-        [first.points[match.queryIdx] for match in good_matches]
+        [first.points[query_idx] for query_idx, _, _ in good_matches]
     ).reshape(-1, 1, 2)
     target_points = np.float32(
-        [second.points[match.trainIdx] for match in good_matches]
+        [second.points[train_idx] for _, train_idx, _ in good_matches]
     ).reshape(-1, 1, 2)
 
     homography, mask = cv2.findHomography(
@@ -196,6 +202,11 @@ def build_angle_groups(
     backend = detect_hardware_backend(hardware_mode)
     if progress is not None:
         progress(f"Grouping {backend_status(backend)}")
+        if backend.provider == "cupy" and not backend.hybrid:
+            progress(
+                "Grouping acceleration: CUDA handles resize + ORB descriptor matching; "
+                "image decode, ORB feature extraction and RANSAC geometry remain on CPU"
+            )
 
     for index, path in enumerate(ordered_paths, start=1):
         if progress is not None:
@@ -240,19 +251,32 @@ def build_angle_groups(
                     group.representative,
                     signature,
                     min_matches=min_matches,
+                    hardware_backend=backend,
+                    progress=progress,
                 )
                 if representative_allowed
                 else MatchScore(0.0, 0, 0, 0.0)
             )
-            last_score = (
-                score_signatures(
-                    group.last_signature,
-                    signature,
-                    min_matches=min_matches,
+            if (
+                representative_allowed
+                and last_allowed
+                and group.last_signature.path == group.representative.path
+            ):
+                # New groups start with representative == latest. Do not run the
+                # exact same descriptor comparison twice for every candidate.
+                last_score = representative_score
+            else:
+                last_score = (
+                    score_signatures(
+                        group.last_signature,
+                        signature,
+                        min_matches=min_matches,
+                        hardware_backend=backend,
+                        progress=progress,
+                    )
+                    if last_allowed
+                    else MatchScore(0.0, 0, 0, 0.0)
                 )
-                if last_allowed
-                else MatchScore(0.0, 0, 0, 0.0)
-            )
             candidate_score = representative_score
             candidate_label = "representative"
             if (
@@ -295,10 +319,15 @@ def _extract_orb(
     nfeatures: int,
     backend: HardwareBackend,
 ) -> tuple[list[cv2.KeyPoint], np.ndarray | None]:
-    # In GPU/Auto mode, use CUDA ORB when the OpenCV build exposes it.
-    # Hybrid deliberately keeps feature extraction/matching on CPU while
-    # using GPU/OpenCL for transferable preprocessing such as resize.
-    if backend.accelerated and not backend.hybrid and backend.kind == "cuda":
+    # CUDA-enabled OpenCV builds can keep ORB itself on GPU. Standard PyPI
+    # OpenCV wheels normally do not expose cuda_ORB, so the CuPy runtime uses
+    # CPU ORB extraction and then moves the expensive descriptor matching to CUDA.
+    if (
+        backend.accelerated
+        and not backend.hybrid
+        and backend.kind == "cuda"
+        and backend.provider == "opencv-cuda"
+    ):
         try:
             factory = getattr(cv2, "cuda_ORB", None)
             create = getattr(factory, "create", None)
@@ -358,6 +387,40 @@ def _time_allows(
         return True
     window_seconds = max(float(window_minutes), 0.0) * 60.0
     return abs((first - second).total_seconds()) <= window_seconds
+
+
+def _descriptor_matches(
+    first_descriptors: np.ndarray,
+    second_descriptors: np.ndarray,
+    ratio: float,
+    backend: HardwareBackend,
+    progress: Progress | None,
+) -> list[DescriptorMatch]:
+    if (
+        backend.accelerated
+        and not backend.hybrid
+        and backend.kind == "cuda"
+        and backend.provider == "cupy"
+    ):
+        try:
+            return cupy_mutual_ratio_matches(
+                first_descriptors,
+                second_descriptors,
+                ratio,
+            )
+        except Exception as error:
+            backend.fall_back(error, progress)
+
+    matcher = cv2.BFMatcher(cv2.NORM_HAMMING, crossCheck=False)
+    return [
+        (int(match.queryIdx), int(match.trainIdx), float(match.distance))
+        for match in _mutual_ratio_matches(
+            matcher,
+            first_descriptors,
+            second_descriptors,
+            ratio,
+        )
+    ]
 
 
 def _mutual_ratio_matches(
