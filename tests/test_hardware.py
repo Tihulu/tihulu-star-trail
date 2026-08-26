@@ -1,5 +1,7 @@
 from types import SimpleNamespace
 
+import pytest
+
 from tihulu_star_trail.hardware import (
     HardwareBackend,
     backend_status,
@@ -53,6 +55,15 @@ def test_auto_prefers_cuda_then_opencl() -> None:
     assert opencl_backend.kind == "opencl"
 
 
+def test_auto_still_falls_back_to_cpu_without_acceleration() -> None:
+    backend = detect_hardware_backend(
+        "auto", cv2_module=SimpleNamespace(cuda=FakeCuda(0), ocl=FakeOcl(False))
+    )
+    assert backend.kind == "cpu"
+    assert backend.available
+    assert backend_status(backend) == "Hardware acceleration: CPU"
+
+
 def test_hybrid_reports_gpu_plus_cpu_when_acceleration_exists() -> None:
     backend = detect_hardware_backend(
         "hybrid", cv2_module=SimpleNamespace(cuda=FakeCuda(1), ocl=FakeOcl(False))
@@ -62,22 +73,33 @@ def test_hybrid_reports_gpu_plus_cpu_when_acceleration_exists() -> None:
     assert backend_status(backend) == "Hardware acceleration: NVIDIA CUDA + CPU"
 
 
-def test_gpu_unavailable_and_runtime_failure_fall_back_to_cpu() -> None:
-    backend = detect_hardware_backend(
-        "gpu", cv2_module=SimpleNamespace(cuda=FakeCuda(0), ocl=FakeOcl(False))
-    )
-    assert not backend.available
-    assert "unavailable" in backend_status(backend)
+def test_explicit_gpu_modes_fail_when_no_accelerator_exists() -> None:
+    unavailable = SimpleNamespace(cuda=FakeCuda(0), ocl=FakeOcl(False))
 
-    hybrid = detect_hardware_backend(
-        "hybrid", cv2_module=SimpleNamespace(cuda=FakeCuda(0), ocl=FakeOcl(False))
-    )
-    assert not hybrid.available
-    assert "GPU + CPU" in backend_status(hybrid)
+    with pytest.raises(RuntimeError, match="GPU acceleration was explicitly requested"):
+        detect_hardware_backend("gpu", cv2_module=unavailable)
 
+    with pytest.raises(RuntimeError, match=r"GPU \+ CPU acceleration was explicitly requested"):
+        detect_hardware_backend("hybrid", cv2_module=unavailable)
+
+
+def test_explicit_gpu_runtime_failure_does_not_silently_use_cpu() -> None:
     messages: list[str] = []
     active = HardwareBackend(requested="gpu", kind="cuda", label="NVIDIA CUDA")
+
+    with pytest.raises(RuntimeError, match="active NVIDIA CUDA backend failed"):
+        active.fall_back(RuntimeError("driver stopped"), messages.append)
+
+    assert not active.available
+    assert active.kind == "cuda"
+    assert len(messages) == 1
+
+
+def test_auto_runtime_failure_can_still_fall_back_to_cpu() -> None:
+    messages: list[str] = []
+    active = HardwareBackend(requested="auto", kind="cuda", label="NVIDIA CUDA")
     active.fall_back(RuntimeError("driver stopped"), messages.append)
     active.fall_back(RuntimeError("again"), messages.append)
     assert active.kind == "cpu"
+    assert active.available
     assert len(messages) == 1
