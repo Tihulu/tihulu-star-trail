@@ -28,11 +28,29 @@ class HardwareBackend:
     def hybrid(self) -> bool:
         return self.requested == "hybrid"
 
+    @property
+    def explicit_acceleration(self) -> bool:
+        return self.requested in {"gpu", "hybrid"}
+
     def fall_back(
         self,
         error: Exception | str,
         progress: Callable[[str], None] | None = None,
     ) -> None:
+        if self.explicit_acceleration:
+            if not self.failure_logged and progress is not None:
+                progress(
+                    f"Hardware acceleration failed ({error}); explicit "
+                    f"{_requested_label(self.requested)} mode will not fall back to CPU"
+                )
+            self.failure_logged = True
+            self.available = False
+            raise RuntimeError(
+                f"{_requested_label(self.requested)} acceleration was explicitly requested, "
+                f"but the active {self.label} backend failed: {error}. "
+                "Use Auto/CPU or repair the GPU/OpenCL runtime."
+            )
+
         if not self.failure_logged and progress is not None:
             progress(f"Hardware acceleration failed ({error}); continuing on CPU")
         self.failure_logged = True
@@ -45,6 +63,19 @@ def normalize_hardware_mode(mode: str) -> str:
     normalized = str(mode).strip().lower()
     normalized = HARDWARE_MODE_ALIASES.get(normalized, normalized)
     return normalized if normalized in VALID_HARDWARE_MODES else "auto"
+
+
+def _requested_label(requested: str) -> str:
+    return "GPU + CPU" if requested == "hybrid" else "GPU"
+
+
+def _explicit_unavailable_error(requested: str) -> RuntimeError:
+    return RuntimeError(
+        f"{_requested_label(requested)} acceleration was explicitly requested, but this "
+        "OpenCV runtime exposes no usable CUDA or OpenCL backend. The presence of an "
+        "NVIDIA/AMD GPU alone is not enough: OpenCV itself must be built with a working "
+        "accelerator backend. Use Auto/CPU or install a CUDA/OpenCL-enabled OpenCV runtime."
+    )
 
 
 def detect_hardware_backend(
@@ -71,10 +102,10 @@ def detect_hardware_backend(
                 return HardwareBackend(requested=requested, kind="opencl", label="OpenCL")
     except Exception:
         pass
-    return HardwareBackend(
-        requested=requested,
-        available=requested not in {"gpu", "hybrid"},
-    )
+
+    if requested in {"gpu", "hybrid"}:
+        raise _explicit_unavailable_error(requested)
+    return HardwareBackend(requested=requested)
 
 
 def backend_status(backend: HardwareBackend) -> str:
