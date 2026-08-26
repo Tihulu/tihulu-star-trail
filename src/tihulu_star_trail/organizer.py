@@ -81,12 +81,17 @@ def _place_photo(source: Path, destination: Path, link_mode: LinkMode) -> None:
     if destination.exists() or destination.is_symlink():
         destination.unlink()
 
+    # GUI workspace selections are staged through temporary links so the engine can
+    # preserve an explicit frame order. Always materialize from the resolved original
+    # target; otherwise hardlink mode on Unix can accidentally hardlink the temporary
+    # symlink itself instead of the user's photo.
+    resolved_source = source.resolve()
     if link_mode == "symlink":
-        destination.symlink_to(source.resolve())
+        destination.symlink_to(resolved_source)
     elif link_mode == "copy":
-        shutil.copy2(source, destination)
+        shutil.copy2(resolved_source, destination)
     elif link_mode == "hardlink":
-        os.link(source, destination)
+        os.link(resolved_source, destination)
     else:
         raise ValueError(f"Unsupported link mode: {link_mode}")
 
@@ -110,4 +115,3 @@ def _average(values: list[float]) -> float | None:
     if not values:
         return None
     return round(sum(values) / len(values), 4)
-
