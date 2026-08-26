@@ -47,9 +47,16 @@ release = [
   "imageio-ffmpeg==0.6.0",
   "pyinstaller==6.21.0",
 ]
+nvidia-cuda12 = [
+  "cupy-cuda12x[ctk]>=14,<15",
+]
+nvidia-cuda13 = [
+  "cupy-cuda13x[ctk]>=14,<15",
+]
 
 [project.scripts]
 tihulu = "tihulu_star_trail.cli:main"
+tihulu-hardware = "tihulu_star_trail.hardware_cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
