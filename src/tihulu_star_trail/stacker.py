@@ -170,7 +170,17 @@ def render_timelapse(
 
 def _timelapse_paths(paths: Iterable[Path], *, preserve_order: bool) -> list[Path]:
     supplied_paths = list(paths)
-    return supplied_paths if preserve_order else sort_images_by_time(supplied_paths)
+    if preserve_order or _is_staged_workspace_sequence(supplied_paths):
+        return supplied_paths
+    return sort_images_by_time(supplied_paths)
+
+
+def _is_staged_workspace_sequence(paths: list[Path]) -> bool:
+    """Recognize GUI staging names such as 000001_frame.jpg and keep that order."""
+    return bool(paths) and all(
+        len(path.name) > 7 and path.name[:6].isdigit() and path.name[6] == "_"
+        for path in paths
+    )
 
 
 def render_group_trails(
@@ -265,7 +275,7 @@ def render_trails_from_group_dirs(
     if not group_dirs:
         raise ValueError(f"No group folders were found in {input_dir}")
 
-    output_dir = Path(output_dir)
+    output_dir, custom_stem = _group_output_target(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     rendered: list[Path] = []
     for group_dir in group_dirs:
@@ -275,7 +285,14 @@ def render_trails_from_group_dirs(
                 progress(f"Skipping {group_dir.name}: only {len(images)} frame(s)")
             continue
         extension = ".png" if image_format.lower() == "png" else ".jpg"
-        output_path = output_dir / f"{group_dir.name}_star_trail{extension}"
+        output_path = _group_named_output(
+            output_dir,
+            custom_stem,
+            group_dir.name,
+            "star_trail",
+            extension,
+            len(group_dirs) == 1,
+        )
         if progress is not None:
             progress(f"Rendering {output_path.name} from {len(images)} frames")
         rendered.append(
@@ -307,7 +324,7 @@ def render_timelapses_from_group_dirs(
     if not group_dirs:
         raise ValueError(f"No group folders were found in {input_dir}")
 
-    output_dir = Path(output_dir)
+    output_dir, custom_stem = _group_output_target(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     rendered: list[Path] = []
     for group_dir in group_dirs:
@@ -317,7 +334,14 @@ def render_timelapses_from_group_dirs(
                 progress(f"Skipping {group_dir.name}: only {len(images)} frame(s)")
             continue
         extension = ".webm" if video_format.lower() == "webm" else ".mp4"
-        output_path = output_dir / f"{group_dir.name}_timelapse{extension}"
+        output_path = _group_named_output(
+            output_dir,
+            custom_stem,
+            group_dir.name,
+            "timelapse",
+            extension,
+            len(group_dirs) == 1,
+        )
         if progress is not None:
             progress(f"Rendering {output_path.name} from {len(images)} frames")
         rendered.append(
@@ -333,6 +357,28 @@ def render_timelapses_from_group_dirs(
             )
         )
     return rendered
+
+
+def _group_output_target(output: Path) -> tuple[Path, str | None]:
+    output = Path(output)
+    if output.suffix:
+        return output.parent, output.stem
+    return output, None
+
+
+def _group_named_output(
+    output_dir: Path,
+    custom_stem: str | None,
+    group_name: str,
+    default_suffix: str,
+    extension: str,
+    single_group: bool,
+) -> Path:
+    if custom_stem:
+        name = custom_stem if single_group else f"{custom_stem}_{group_name}"
+    else:
+        name = f"{group_name}_{default_suffix}"
+    return output_dir / f"{name}{extension}"
 
 
 def discover_group_dirs(input_dir: Path) -> list[Path]:
